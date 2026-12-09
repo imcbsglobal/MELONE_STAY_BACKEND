@@ -20,7 +20,7 @@ class Migration(migrations.Migration):
                 ('created_at', models.DateTimeField(auto_now_add=True)),
             ],
             options={
-                'db_table': 'melonestay_roomcategory',
+                'db_table': 'MELONESTAY_ROOMCATEGORY',
                 'ordering': ['name', 'id'],
                 'constraints': [models.UniqueConstraint(fields=('client_id', 'name'), name='unique_room_category_name_per_client')],
             },

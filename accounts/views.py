@@ -4,14 +4,14 @@ from django.http import JsonResponse
 from django.views.decorators.http import require_POST, require_GET
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
-from django.db import transaction
+from django.db import IntegrityError, transaction
 import requests
 import urllib3
 
 # Disable SSL warnings for development
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
-from .authentication import issue_access_token, password_matches_and_upgrade, require_jwt, get_tenant_client_id
+from .authentication import issue_access_token, require_jwt, get_tenant_client_id
 from .models import AdminAccount
 
 logger = logging.getLogger(__name__)
@@ -45,6 +45,120 @@ def _sync_admin_status(admin, live_status):
         admin.status = live_status
         admin.save(update_fields=["status"])
     return admin.status
+
+
+def _central_login_user_id(login_data):
+    candidates = [login_data]
+    while candidates:
+        candidate = candidates.pop(0)
+        if not isinstance(candidate, dict):
+            continue
+        for key in ("id", "user_id", "user_master_id", "pk"):
+            user_id = candidate.get(key)
+            if isinstance(user_id, int) and not isinstance(user_id, bool):
+                return str(user_id)
+            if isinstance(user_id, str) and user_id.isdigit():
+                return user_id
+        for key in ("data", "user", "profile", "result"):
+            nested = candidate.get(key)
+            if isinstance(nested, dict):
+                candidates.append(nested)
+    return None
+
+
+def _central_login_message(data, fallback):
+    for key in ("message", "error", "detail"):
+        message = data.get(key)
+        if isinstance(message, str) and message.strip():
+            return message.strip()
+    return fallback
+
+
+def _central_text(user_data, *keys):
+    for key in keys:
+        value = user_data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _upsert_central_user(user_data, central_user_id, password):
+    client_id = str(user_data["client_id"]).strip()
+    username = str(user_data["username"]).strip()
+    email = _central_text(user_data, "email")
+    first_name = _central_text(user_data, "first_name")
+    last_name = _central_text(user_data, "last_name")
+    full_name = " ".join(part for part in (first_name, last_name) if part)
+    customer_name = (
+        _central_text(user_data, "organization", "customer_name")
+        or full_name
+        or username
+    )[:200]
+
+    with transaction.atomic():
+        admin = AdminAccount.objects.select_for_update().filter(
+            central_user_id=central_user_id,
+        ).first()
+        if admin is None:
+            admin = AdminAccount.objects.select_for_update().filter(
+                client_id=client_id,
+                username=username,
+            ).first()
+        if admin is None and email:
+            admin = AdminAccount.objects.select_for_update().filter(
+                username=username,
+                email=email,
+            ).first()
+        if admin is None and email:
+            admin = AdminAccount.objects.select_for_update().filter(
+                username=username,
+                client_id=email,
+            ).first()
+
+        if admin is None:
+            username_owner = AdminAccount.objects.select_for_update().filter(
+                username=username,
+            ).first()
+            if username_owner:
+                raise ValueError("This username is already linked to another local account.")
+            admin = AdminAccount(
+                client_id=client_id,
+                customer_name=customer_name,
+                license_key="",
+                package="Standard",
+                module_name="Melone Stay",
+                expiry_date="",
+                status="ACTIVE",
+                username=username,
+                password="",
+            )
+        elif admin.central_user_id not in (None, central_user_id):
+            raise ValueError("This Central Master user is already linked to another local account.")
+
+        if AdminAccount.objects.filter(username=username).exclude(pk=admin.pk).exists():
+            raise ValueError("This username is already linked to another local account.")
+
+        admin.central_user_id = central_user_id
+        admin.client_id = client_id
+        admin.username = username
+        admin.customer_name = customer_name
+        admin.module_name = admin.module_name or "Melone Stay"
+        admin.package = admin.package or "Standard"
+        admin.status = _central_text(user_data, "status") or "ACTIVE"
+        admin.password = make_password(password)
+        admin.first_name = first_name
+        admin.last_name = last_name
+        admin.email = email[:254]
+        admin.phone_number = _central_text(user_data, "phone_number", "phone")[:32]
+        admin.user_role = _central_text(user_data, "user_role")[:50]
+        admin.is_main_admin = user_data.get("is_main_admin") is True
+        admin.melone_stay = user_data.get("melone_stay") is True
+        admin.city = _central_text(user_data, "city")[:100]
+        admin.country = _central_text(user_data, "country")[:100]
+        admin.address = _central_text(user_data, "address")[:500]
+        admin.save()
+
+    return admin
 
 
 @require_POST
@@ -254,20 +368,130 @@ def admin_login(request):
 
     if not client_id or not username or not isinstance(password, str) or not password:
         return JsonResponse(
-            {"error": "Gmail, username and password are required"},
+            {"error": "Client ID, username and password are required"},
             status=400,
         )
 
     try:
-        admin = AdminAccount.objects.get(username=username)
-    except AdminAccount.DoesNotExist:
+        central_response = requests.post(
+            settings.USER_LOGIN_API_URL,
+            json={
+                "client_id": client_id,
+                "username": username,
+                "password": password,
+                "project": "melone_stay",
+            },
+            headers={"Content-Type": "application/json"},
+            timeout=settings.USER_LOGIN_API_TIMEOUT,
+        )
+    except requests.exceptions.RequestException as error:
+        logger.error("Central user login request failed: %s", error)
+        return JsonResponse(
+            {"error": "Central login service is unavailable. Please try again."},
+            status=503,
+        )
+
+    try:
+        central_data = central_response.json()
+    except ValueError:
+        logger.error("Central user login returned invalid JSON (%s)", central_response.status_code)
+        return JsonResponse(
+            {"error": "Central login service returned an invalid response."},
+            status=502,
+        )
+
+    if not isinstance(central_data, dict):
+        return JsonResponse(
+            {"error": "Central login service returned an invalid response."},
+            status=502,
+        )
+
+    if central_response.status_code >= 500:
+        return JsonResponse(
+            {"error": "Central login service is unavailable. Please try again."},
+            status=503,
+        )
+
+    if not central_response.ok or central_data.get("success") is False:
+        return JsonResponse(
+            {"error": _central_login_message(central_data, "Invalid credentials")},
+            status=401,
+        )
+
+    central_user_id = _central_login_user_id(central_data)
+    if not central_user_id:
+        logger.error("Central user login response did not include a User Master ID")
+        return JsonResponse(
+            {"error": "Central login service returned incomplete user information."},
+            status=502,
+        )
+
+    user_master_url = f"{settings.USER_MASTER_API_URL.rstrip('/')}/{central_user_id}/"
+    try:
+        user_master_response = requests.get(
+            user_master_url,
+            headers={"Accept": "application/json"},
+            timeout=settings.USER_MASTER_API_TIMEOUT,
+        )
+        user_master_response.raise_for_status()
+        user_master_data = user_master_response.json()
+    except requests.exceptions.RequestException as error:
+        logger.error("Central User Master lookup failed: %s", error)
+        return JsonResponse(
+            {"error": "Could not verify the account with Central User Master."},
+            status=503,
+        )
+    except ValueError:
+        logger.error("Central User Master returned invalid JSON")
+        return JsonResponse(
+            {"error": "Central User Master returned an invalid response."},
+            status=502,
+        )
+
+    if isinstance(user_master_data, dict):
+        for key in ("data", "user", "result"):
+            if isinstance(user_master_data.get(key), dict):
+                user_master_data = user_master_data[key]
+                break
+
+    if not isinstance(user_master_data, dict):
+        return JsonResponse(
+            {"error": "Central User Master returned an invalid user record."},
+            status=502,
+        )
+
+    master_user_id = user_master_data.get("id")
+    if master_user_id is not None and str(master_user_id) != central_user_id:
         return JsonResponse({"error": "Invalid credentials"}, status=401)
 
-    if admin.client_id != client_id:
+    if (
+        str(user_master_data.get("client_id", "")).strip() != client_id
+        or str(user_master_data.get("username", "")).strip() != username
+    ):
         return JsonResponse({"error": "Invalid credentials"}, status=401)
 
-    if not password_matches_and_upgrade(admin, password):
-        return JsonResponse({"error": "Invalid credentials"}, status=401)
+    if user_master_data.get("melone_stay") is not True:
+        return JsonResponse(
+            {"error": "This account does not have access to Melone Stay."},
+            status=403,
+        )
+
+    if str(user_master_data.get("status", "")).strip().upper() != "ACTIVE":
+        return JsonResponse(
+            {"error": "Your account is inactive. Please contact the administrator."},
+            status=403,
+        )
+
+    try:
+        admin = _upsert_central_user(user_master_data, central_user_id, password)
+    except ValueError as error:
+        return JsonResponse({"error": str(error)}, status=409)
+    except IntegrityError:
+        logger.exception("Could not save Central Master user locally")
+        return JsonResponse(
+            {"error": "Could not save your Melone Stay account. Please try again."},
+            status=500,
+        )
 
     # ── 1. Pull live data from Project Activation API ─────────────────
     live_status = _live_client_status(client_id)
@@ -669,24 +893,44 @@ def signup(request):
         "analytics": False
     }
     
-    user_master_success = False
     try:
-        logger.debug("Calling User Master API...")
+        logger.debug("Registering user with Central User Master...")
         user_master_response = requests.post(
             settings.USER_MASTER_API_URL,
             json=user_master_payload,
             headers={"Content-Type": "application/json"},
             timeout=settings.USER_MASTER_API_TIMEOUT,
-            verify=False  # Disable SSL verification for development
         )
-        user_master_response.raise_for_status()
+    except requests.exceptions.RequestException as error:
+        logger.error("Central User Master registration failed: %s", error)
+        return JsonResponse(
+            {"error": "Central User Master is unavailable. Please try again."},
+            status=503,
+        )
+
+    try:
         user_master_data = user_master_response.json()
-        user_master_success = user_master_data.get("success", False)
-        logger.info(f"User Master API call successful: {user_master_success}")
-    except Exception as e:
-        logger.warning(f"User Master API failed (non-critical): {str(e)}")
-        # Continue anyway - don't block signup if user master API is down
-        user_master_success = False  # Mark as failed but continue
+    except ValueError:
+        logger.error("Central User Master registration returned invalid JSON")
+        return JsonResponse(
+            {"error": "Central User Master returned an invalid response."},
+            status=502,
+        )
+
+    if (
+        not user_master_response.ok
+        or not isinstance(user_master_data, dict)
+        or user_master_data.get("success") is not True
+    ):
+        error = (
+            _central_login_message(user_master_data, "Central User Master registration failed.")
+            if isinstance(user_master_data, dict)
+            else "Central User Master registration failed."
+        )
+        status_code = 503 if user_master_response.status_code >= 500 else 502
+        if user_master_response.status_code == 409:
+            status_code = 409
+        return JsonResponse({"error": error}, status=status_code)
 
     # Step 4: Create admin account in local database
     try:
@@ -720,6 +964,12 @@ def signup(request):
                 password=make_password(password),
                 is_demo_user=True,  # Mark as demo/signup user
                 financial_year=financial_year_truncated,  # Store truncated financial year
+                email=email,
+                phone_number=phone_number[:32],
+                city=city[:100],
+                country=country[:100],
+                address=address[:500],
+                melone_stay=True,
             )
 
             logger.info(f"Signup completed successfully for username: {username}, id: {admin.id}")
@@ -737,11 +987,6 @@ def signup(request):
                     "expiry_date": admin.expiry_date,
                     "status": admin.status,
                 },
-                "token": issue_access_token(
-                    subject=admin.username,
-                    role="admin",
-                    client_id=admin.client_id,
-                ),
             }, status=201)
     except Exception as e:
         logger.exception(f"Failed to create admin account: {str(e)}")

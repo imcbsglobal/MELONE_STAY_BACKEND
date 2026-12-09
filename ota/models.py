@@ -8,7 +8,7 @@ class OTA(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        db_table = "melonestay_ota"
+        db_table = "MELONESTAY_OTA"
         ordering = ["name", "id"]
         constraints = [
             models.UniqueConstraint(

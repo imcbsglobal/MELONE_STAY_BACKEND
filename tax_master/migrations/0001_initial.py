@@ -27,7 +27,7 @@ class Migration(migrations.Migration):
                 ('status', models.CharField(default='ACTIVE', max_length=10)),
             ],
             options={
-                'db_table': 'melonestay_india_tax',
+                'db_table': 'MELONESTAY_INDIA_TAX',
                 'ordering': ['name', 'id'],
             },
         ),
@@ -43,7 +43,7 @@ class Migration(migrations.Migration):
                 ('status', models.CharField(default='ACTIVE', max_length=10)),
             ],
             options={
-                'db_table': 'melonestay_other_tax',
+                'db_table': 'MELONESTAY_OTHER_TAX',
                 'ordering': ['name', 'id'],
             },
         ),

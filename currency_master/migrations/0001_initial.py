@@ -21,7 +21,7 @@ class Migration(migrations.Migration):
                 ('status', models.CharField(default='ACTIVE', max_length=10)),
             ],
             options={
-                'db_table': 'melonestay_currency',
+                'db_table': 'MELONESTAY_CURRENCY',
                 'ordering': ['name', 'id'],
             },
         ),

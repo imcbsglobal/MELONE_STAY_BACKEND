@@ -3,6 +3,26 @@
 ## Overview
 This document describes the complete signup flow integration with three external APIs.
 
+## Central-backed login and local storage
+
+Melone Stay sends login credentials to the Central Master User Login API through its
+backend. The backend includes `project: "melone_stay"`, then retrieves the matching
+record from User Master using the user ID returned by login. Login is denied unless
+the client ID and username match, the account is active, and `melone_stay` is enabled.
+
+After verification, Melone Stay creates or updates the local account by Central
+Master user ID. It stores the Central Master profile fields and a hash of the
+password; the submitted password is never stored in plain text. Registration via
+Melone Stay also requires the User Master API to confirm success before a local
+signup account is created.
+
+The backend uses the local PostgreSQL database `MELONESTA` on
+`localhost:5432` by default. Copy `.env.example` to `.env` and set the
+PostgreSQL password there (never commit `.env`). Set `DB_NAME`, `DB_USER`,
+`DB_HOST`, or `DB_PORT` in that file if your pgAdmin connection uses different
+values. Run `python manage.py migrate` to create the tables in the selected
+database's `public` schema.
+
 ## Signup Endpoint
 **URL:** `/api/signup/`  
 **Method:** `POST`  

@@ -24,15 +24,37 @@ class AccountJwtApiTests(TestCase):
     def post_json(self, path, payload):
         return self.client.post(path, data=json.dumps(payload), content_type="application/json")
 
-    def test_admin_login_issues_tenant_scoped_jwt_and_upgrades_legacy_password(self):
-        admin = self.make_admin()
-        with patch("accounts.views._live_client_status", return_value="Active"):
+    def test_admin_login_authenticates_central_user_and_issues_tenant_scoped_jwt(self):
+        central_response = Mock(status_code=200, ok=True)
+        central_response.json.return_value = {
+            "success": True,
+            "data": {"user_id": 42},
+        }
+        user_master_response = Mock()
+        user_master_response.raise_for_status.return_value = None
+        user_master_response.json.return_value = {
+            "id": 42,
+            "client_id": "hotel-a",
+            "username": "admin-a",
+            "melone_stay": True,
+            "status": "ACTIVE",
+        }
+        with (
+            patch("accounts.views.requests.post", return_value=central_response) as central_login,
+            patch("accounts.views.requests.get", return_value=user_master_response) as user_master,
+            patch("accounts.views._live_client_status", return_value="Active"),
+        ):
             response = self.post_json("/api/admin-login/", {
                 "client_id": "hotel-a",
                 "username": "admin-a",
                 "password": "legacy-password",
             })
         self.assertEqual(response.status_code, 200)
+        self.assertEqual(central_login.call_args.kwargs["json"]["project"], "melone_stay")
+        self.assertEqual(
+            user_master.call_args.args[0],
+            f"{settings.USER_MASTER_API_URL}42/",
+        )
         token = response.json()["token"]
         claims = jwt.decode(
             token,
@@ -43,8 +65,119 @@ class AccountJwtApiTests(TestCase):
         )
         self.assertEqual(claims["role"], "admin")
         self.assertEqual(claims["client_id"], "hotel-a")
-        admin.refresh_from_db()
+        admin = AdminAccount.objects.get(central_user_id="42")
+        self.assertEqual(admin.email, "")
         self.assertTrue(check_password("legacy-password", admin.password))
+
+    def test_admin_login_updates_existing_local_user_without_duplicate(self):
+        admin = AdminAccount.objects.create(
+            client_id="avery@example.com",
+            customer_name="Hotel A",
+            license_key="license",
+            package="Standard",
+            username="admin-a",
+            password="legacy-password",
+        )
+        central_response = Mock(status_code=200, ok=True)
+        central_response.json.return_value = {"user": {"id": 42}}
+        user_master_response = Mock()
+        user_master_response.raise_for_status.return_value = None
+        user_master_response.json.return_value = {
+            "id": 42,
+            "client_id": "hotel-a",
+            "username": "admin-a",
+            "first_name": "Avery",
+            "last_name": "Chen",
+            "email": "avery@example.com",
+            "phone_number": "+1 555 0100",
+            "user_role": "ADMIN",
+            "is_main_admin": True,
+            "melone_stay": True,
+            "status": "ACTIVE",
+            "organization": "Hotel A",
+        }
+        with (
+            patch("accounts.views.requests.post", return_value=central_response),
+            patch("accounts.views.requests.get", return_value=user_master_response),
+            patch("accounts.views._live_client_status", return_value="Active"),
+        ):
+            response = self.post_json("/api/admin-login/", {
+                "client_id": "hotel-a",
+                "username": "admin-a",
+                "password": "central-password",
+            })
+        self.assertEqual(response.status_code, 200)
+        admin.refresh_from_db()
+        self.assertEqual(AdminAccount.objects.count(), 1)
+        self.assertEqual(admin.central_user_id, "42")
+        self.assertEqual(admin.client_id, "hotel-a")
+        self.assertEqual(admin.first_name, "Avery")
+        self.assertEqual(admin.email, "avery@example.com")
+        self.assertTrue(admin.is_main_admin)
+        self.assertTrue(check_password("central-password", admin.password))
+
+    def test_admin_login_rejects_central_authentication_failure(self):
+        central_response = Mock(status_code=400, ok=False)
+        central_response.json.return_value = {
+            "success": False,
+            "message": "Unknown client_id.",
+        }
+        with patch("accounts.views.requests.post", return_value=central_response):
+            response = self.post_json("/api/admin-login/", {
+                "client_id": "hotel-a",
+                "username": "admin-a",
+                "password": "wrong-password",
+            })
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["error"], "Unknown client_id.")
+
+    def test_admin_login_rejects_user_without_melone_stay_access(self):
+        central_response = Mock(status_code=200, ok=True)
+        central_response.json.return_value = {"user": {"id": 42}}
+        user_master_response = Mock()
+        user_master_response.raise_for_status.return_value = None
+        user_master_response.json.return_value = {
+            "id": 42,
+            "client_id": "hotel-a",
+            "username": "admin-a",
+            "melone_stay": False,
+            "status": "ACTIVE",
+        }
+        with (
+            patch("accounts.views.requests.post", return_value=central_response),
+            patch("accounts.views.requests.get", return_value=user_master_response),
+        ):
+            response = self.post_json("/api/admin-login/", {
+                "client_id": "hotel-a",
+                "username": "admin-a",
+                "password": "correct-password",
+            })
+        self.assertEqual(response.status_code, 403)
+
+    def test_signup_does_not_create_local_user_when_central_registration_fails(self):
+        project_response = Mock()
+        project_response.raise_for_status.return_value = None
+        project_response.json.return_value = {"success": False}
+        superuser_response = Mock()
+        superuser_response.raise_for_status.return_value = None
+        superuser_response.json.return_value = {"status": "active"}
+        central_response = Mock(status_code=503, ok=False)
+        central_response.json.return_value = {"error": "Service unavailable"}
+        with (
+            patch(
+                "accounts.views.requests.get",
+                side_effect=[project_response, superuser_response],
+            ),
+            patch("accounts.views.requests.post", return_value=central_response),
+        ):
+            response = self.post_json("/api/signup/", {
+                "email": "new-hotel@example.com",
+                "organizationName": "New Hotel",
+                "username": "new-admin",
+                "password": "signup-password",
+            })
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(AdminAccount.objects.count(), 0)
 
     def test_superuser_only_api_rejects_admin_token(self):
         token = issue_access_token(

@@ -11,3 +11,8 @@ __pycache__/
 
 # Server PID files
 *.pid
+
+# Local Melone Stay database
+melonestay_local.sqlite3
+melonestay_local.sqlite3-shm
+melonestay_local.sqlite3-wal

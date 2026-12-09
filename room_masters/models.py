@@ -33,7 +33,7 @@ class Room(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        db_table = "melonestay_room"
+        db_table = "MELONESTAY_ROOM"
         ordering = ["code", "id"]
         constraints = [
             models.UniqueConstraint(
@@ -52,7 +52,7 @@ class RoomPrice(models.Model):
     amount = models.DecimalField(max_digits=10, decimal_places=2)
 
     class Meta:
-        db_table = "melonestay_roomprice"
+        db_table = "MELONESTAY_ROOMPRICE"
         ordering = ["id"]
 
     def __str__(self):

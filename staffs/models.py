@@ -18,7 +18,7 @@ class Staff(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        db_table = "melonestay_staff"
+        db_table = "MELONESTAY_STAFF"
 
     def __str__(self):
         return f"{self.name} ({self.department})"

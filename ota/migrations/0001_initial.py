@@ -21,7 +21,7 @@ class Migration(migrations.Migration):
                 ('created_at', models.DateTimeField(auto_now_add=True)),
             ],
             options={
-                'db_table': 'melonestay_ota',
+                'db_table': 'MELONESTAY_OTA',
                 'ordering': ['name', 'id'],
                 'constraints': [models.UniqueConstraint(fields=('client_id', 'name'), name='unique_ota_name_per_client'), models.UniqueConstraint(fields=('client_id', 'code'), name='unique_ota_code_per_client')],
             },

@@ -8,7 +8,7 @@ class Currency(models.Model):
     status = models.CharField(max_length=10, default="ACTIVE")
 
     class Meta:
-        db_table = "melonestay_currency"
+        db_table = "MELONESTAY_CURRENCY"
         ordering = ["name", "id"]
         constraints = [
             models.UniqueConstraint(

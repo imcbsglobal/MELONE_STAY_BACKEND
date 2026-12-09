@@ -3,15 +3,36 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env")
 
-SECRET_KEY = "django-insecure-melonestay-dev-key-change-in-production"
+def _env_bool(name, default=False):
+    value = os.getenv(name)
+    if value is None:
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
 
-DEBUG = True
 
-ALLOWED_HOSTS = ["127.0.0.1:8000"]
+def _env_list(name, default=None):
+    value = os.getenv(name)
+    if not value:
+        return list(default or [])
+    return [item.strip() for item in value.split(",") if item.strip()]
 
+
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "django-insecure-melonestay-dev-key-change-in-production")
+
+DEBUG = _env_bool("DEBUG", True)
+
+ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS", ["127.0.0.1", "localhost"])
+
+# Melone Stay stores its data in the shared main `melone` database, but every
+# model pins an uppercase `MELONESTAY_*` table via Meta.db_table (see each app's
+# models.py) so Melone tables are never created, altered, or read from here.
+# django.contrib.contenttypes is intentionally not installed because Melone Stay
+# has no generic relations/permissions; omitting it keeps the migration limited
+# to the Melone Stay tables.
 INSTALLED_APPS = [
-    "django.contrib.contenttypes",
+    "melonestay.apps.MeloneStayConfig",
     "django.contrib.staticfiles",
     "corsheaders",
     "accounts",
@@ -28,10 +49,10 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
 ]
 
-CORS_ALLOWED_ORIGINS = [
-    "http://localhost:5173",
-    "http://127.0.0.1:5173",
-]
+CORS_ALLOWED_ORIGINS = _env_list(
+    "CORS_ALLOWED_ORIGINS",
+    ["http://localhost:5173", "http://127.0.0.1:5173"],
+)
 
 CORS_ALLOW_METHODS = [
     "DELETE",
@@ -67,15 +88,20 @@ TEMPLATES = [
 
 WSGI_APPLICATION = "melonestay.wsgi.application"
 
-# PostgreSQL Database Configuration
+# The default connection points at the existing main Melone server database.
+# Melone Stay shares that database but keeps its objects under the uppercase
+# `MELONESTAY_*` table prefix, so no Melone table is touched.
+DATABASE_ENGINE = os.getenv("DB_ENGINE") or "django.db.backends.postgresql"
+DATABASE_NAME = os.getenv("DB_NAME") or "melone"
+
 DATABASES = {
     "default": {
-        "ENGINE": os.getenv("DB_ENGINE"),
-        "NAME": os.getenv("DB_NAME"),
-        "USER": os.getenv("DB_USER"),
-        "PASSWORD": os.getenv("DB_PASSWORD"),
-        "HOST": os.getenv("DB_HOST"),
-        "PORT": os.getenv("DB_PORT"),
+        "ENGINE": DATABASE_ENGINE,
+        "NAME": DATABASE_NAME,
+        "USER": os.getenv("DB_USER") or "postgres",
+        "PASSWORD": os.getenv("DB_PASSWORD", ""),
+        "HOST": os.getenv("DB_HOST") or "localhost",
+        "PORT": os.getenv("DB_PORT") or "5432",
     }
 }
 
@@ -92,6 +118,8 @@ PROJECT_API_TIMEOUT = 2
 
 USER_MASTER_API_URL = "https://centralmastermanagement.imcbs.com/api/user-master/"
 USER_MASTER_API_TIMEOUT = 10
+USER_LOGIN_API_URL = "https://centralmastermanagement.imcbs.com/api/user-login/"
+USER_LOGIN_API_TIMEOUT = 10
 
 # Logging Configuration
 LOGGING = {

@@ -27,7 +27,7 @@ class Migration(migrations.Migration):
                 ('created_at', models.DateTimeField(auto_now_add=True)),
             ],
             options={
-                'db_table': 'melonestay_adminaccount',
+                'db_table': 'MELONESTAY_ADMINACCOUNT',
             },
         ),
     ]

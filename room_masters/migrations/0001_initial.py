@@ -29,7 +29,7 @@ class Migration(migrations.Migration):
                 ('category', models.ForeignKey(on_delete=django.db.models.deletion.PROTECT, related_name='rooms', to='room_categories.roomcategory')),
             ],
             options={
-                'db_table': 'melonestay_room',
+                'db_table': 'MELONESTAY_ROOM',
                 'ordering': ['code', 'id'],
             },
         ),
@@ -42,7 +42,7 @@ class Migration(migrations.Migration):
                 ('room', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='prices', to='room_masters.room')),
             ],
             options={
-                'db_table': 'melonestay_roomprice',
+                'db_table': 'MELONESTAY_ROOMPRICE',
                 'ordering': ['id'],
             },
         ),

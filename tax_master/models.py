@@ -14,7 +14,7 @@ class IndiaTax(models.Model):
     status = models.CharField(max_length=10, default="ACTIVE")
 
     class Meta:
-        db_table = "melonestay_india_tax"
+        db_table = "MELONESTAY_INDIA_TAX"
         ordering = ["name", "id"]
         constraints = [
             models.UniqueConstraint(
@@ -40,7 +40,7 @@ class OtherTax(models.Model):
     status = models.CharField(max_length=10, default="ACTIVE")
 
     class Meta:
-        db_table = "melonestay_other_tax"
+        db_table = "MELONESTAY_OTHER_TAX"
         ordering = ["name", "id"]
         constraints = [
             models.UniqueConstraint(
