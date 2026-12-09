@@ -6,7 +6,7 @@ from django.http import JsonResponse
 from django.views.decorators.http import require_POST, require_GET
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
-from django.db import IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, transaction
 import requests
 import urllib3
 
@@ -14,7 +14,7 @@ import urllib3
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 from .authentication import issue_access_token, require_jwt, get_tenant_client_id
-from .models import AdminAccount
+from .models import AdminAccount, MeloneStayUser
 
 logger = logging.getLogger(__name__)
 
@@ -168,6 +168,77 @@ def _upsert_central_user(user_data, central_user_id, password):
         admin.save()
 
     return admin
+
+
+def _upsert_melonestay_user(user_data, central_user_id, password, database_alias):
+    client_id = str(user_data["client_id"]).strip()
+    username = str(user_data["username"]).strip()
+    central_user_id = str(central_user_id).strip() if central_user_id else None
+    user_manager = MeloneStayUser.objects.using(database_alias)
+
+    with transaction.atomic(using=database_alias):
+        user = None
+        if central_user_id:
+            user = user_manager.select_for_update().filter(
+                central_user_id=central_user_id,
+            ).first()
+        if user is None:
+            user = user_manager.select_for_update().filter(
+                client_id=client_id,
+                username=username,
+            ).first()
+        if (
+            user is not None
+            and central_user_id
+            and user.central_user_id not in (None, central_user_id)
+        ):
+            raise ValueError("This username is already linked to another Central Master user.")
+        is_new_user = user is None
+        if user is None:
+            user = MeloneStayUser(
+                central_user_id=central_user_id,
+                client_id=client_id,
+                username=username,
+            )
+
+        if central_user_id:
+            user.central_user_id = central_user_id
+        user.client_id = client_id
+        user.username = username
+        if password:
+            user.password = make_password(password)
+        elif is_new_user:
+            user.password = make_password(None)
+        user.first_name = _central_text(user_data, "first_name")
+        user.last_name = _central_text(user_data, "last_name")
+        user.organization = _central_text(
+            user_data,
+            "organization",
+            "customer_name",
+        )[:200]
+        user.email = _central_text(user_data, "email")[:254]
+        user.phone_number = _central_text(user_data, "phone_number", "phone")[:32]
+        user.user_role = _central_text(user_data, "user_role")[:50]
+        user.status = _central_text(user_data, "status") or "ACTIVE"
+        user.is_main_admin = user_data.get("is_main_admin") is True
+        user.melone_stay = user_data.get("melone_stay") is True
+        user.city = _central_text(user_data, "city")[:100]
+        user.country = _central_text(user_data, "country")[:100]
+        user.address = _central_text(user_data, "address")[:500]
+        user.save(using=database_alias)
+
+    return user
+
+
+def _persist_melonestay_user_to_both_databases(user_data, central_user_id, password):
+    with transaction.atomic(using="default"):
+        for database_alias in ("default", "live_menu"):
+            _upsert_melonestay_user(
+                user_data,
+                central_user_id,
+                password,
+                database_alias,
+            )
 
 
 @require_POST
@@ -337,18 +408,45 @@ def create_admin(request):
         )
 
     # Admin created by superuser - NOT a demo user
-    admin = AdminAccount.objects.create(
-        client_id=client_id,
-        customer_name=customer_name,
-        license_key=license_key,
-        package=package,
-        module_name=module_name,
-        expiry_date=expiry_date,
-        status=status_val,
-        username=username,
-        password=make_password(password),
-        is_demo_user=False,  # Explicitly mark as admin-created
-    )
+    try:
+        with transaction.atomic():
+            admin = AdminAccount.objects.create(
+                client_id=client_id,
+                customer_name=customer_name,
+                license_key=license_key,
+                package=package,
+                module_name=module_name,
+                expiry_date=expiry_date,
+                status=status_val,
+                username=username,
+                password=make_password(password),
+                is_demo_user=False,  # Explicitly mark as admin-created
+            )
+            _persist_melonestay_user_to_both_databases(
+                {
+                    "client_id": client_id,
+                    "customer_name": customer_name,
+                    "username": username,
+                    "status": status_val,
+                    "melone_stay": True,
+                },
+                None,
+                password,
+            )
+    except ValueError as error:
+        return JsonResponse({"error": str(error)}, status=409)
+    except IntegrityError:
+        logger.exception("Could not save newly created Melone Stay admin")
+        return JsonResponse(
+            {"error": "Could not save your user details to both databases."},
+            status=500,
+        )
+    except DatabaseError:
+        logger.exception("Database unavailable while saving newly created Melone Stay admin")
+        return JsonResponse(
+            {"error": "Could not save your user details to both databases."},
+            status=503,
+        )
 
     return JsonResponse({
         "success": True,
@@ -625,6 +723,27 @@ def admin_login(request):
         return JsonResponse(
             {"error": "Your account is inactive. Please contact the administrator."},
             status=403,
+        )
+
+    try:
+        _persist_melonestay_user_to_both_databases(
+            user_master_data,
+            central_user_id,
+            password,
+        )
+    except ValueError as error:
+        return JsonResponse({"error": str(error)}, status=409)
+    except IntegrityError:
+        logger.exception("Could not save Central Master user to both databases")
+        return JsonResponse(
+            {"error": "Could not save your user details to both databases."},
+            status=500,
+        )
+    except DatabaseError:
+        logger.exception("Database unavailable while saving Central Master user")
+        return JsonResponse(
+            {"error": "Could not save your user details to both databases."},
+            status=503,
         )
 
     return JsonResponse({
@@ -1015,6 +1134,25 @@ def signup(request):
                 melone_stay=True,
             )
 
+            signup_user_data = dict(user_master_data)
+            signup_user_data.update({
+                "client_id": email,
+                "username": username,
+                "organization": organization_name,
+                "email": email,
+                "phone_number": phone_number,
+                "city": city,
+                "country": country,
+                "address": address,
+                "status": status,
+                "melone_stay": True,
+            })
+            _persist_melonestay_user_to_both_databases(
+                signup_user_data,
+                _central_login_user_id(user_master_data),
+                password,
+            )
+
             logger.info(f"Signup completed successfully for username: {username}, id: {admin.id}")
 
             return JsonResponse({
@@ -1031,6 +1169,21 @@ def signup(request):
                     "status": admin.status,
                 },
             }, status=201)
+    except ValueError as error:
+        logger.exception("Could not save newly signed-up Melone Stay user")
+        return JsonResponse({"error": str(error)}, status=409)
+    except IntegrityError:
+        logger.exception("Could not save newly signed-up Melone Stay user")
+        return JsonResponse(
+            {"error": "Could not save your user details to both databases."},
+            status=500,
+        )
+    except DatabaseError:
+        logger.exception("Database unavailable while saving newly signed-up Melone Stay user")
+        return JsonResponse(
+            {"error": "Could not save your user details to both databases."},
+            status=503,
+        )
     except Exception as e:
         logger.exception(f"Failed to create admin account: {str(e)}")
         return JsonResponse({
@@ -1302,17 +1455,81 @@ def user_master_proxy(request):
             body = json.loads(request.body)
         except (json.JSONDecodeError, ValueError):
             return JsonResponse({"error": "Invalid request body"}, status=400)
+        if not isinstance(body, dict):
+            return JsonResponse({"error": "Invalid request body"}, status=400)
         body["client_id"] = client_id
         try:
             resp = requests.post(base_url, json=body, headers=headers, timeout=timeout, verify=False)
-            if resp.status_code == 204:
-                from django.http import HttpResponse
-                return HttpResponse(status=204)
-            return JsonResponse(resp.json(), safe=False, status=resp.status_code)
         except requests.exceptions.RequestException as e:
             logger.error("user_master POST error: %s", e)
             return JsonResponse({"error": "Failed to reach User Master API"}, status=503)
 
+        response_data = None
+        if resp.status_code != 204:
+            try:
+                response_data = resp.json()
+            except ValueError:
+                if 200 <= resp.status_code < 300:
+                    return JsonResponse(
+                        {"error": "Central User Master returned an invalid response."},
+                        status=502,
+                    )
+                return JsonResponse(
+                    {"error": "Invalid response from User Master API"},
+                    status=resp.status_code,
+                )
+
+        if 200 <= resp.status_code < 300 and body.get("melone_stay") is True:
+            user_data = dict(body)
+            if isinstance(response_data, dict):
+                user_data.update(response_data)
+            user_data["client_id"] = client_id
+            user_data["username"] = _central_text(user_data, "username", "name")
+            if not user_data["username"]:
+                return JsonResponse(
+                    {
+                        "error": (
+                            "Central User Master created the user, but its username "
+                            "was unavailable for database synchronization."
+                        )
+                    },
+                    status=502,
+                )
+            try:
+                _persist_melonestay_user_to_both_databases(
+                    user_data,
+                    _central_login_user_id(response_data) or _central_login_user_id(body),
+                    body.get("password"),
+                )
+            except ValueError as error:
+                return JsonResponse({"error": str(error)}, status=409)
+            except IntegrityError:
+                logger.exception("Could not save newly created Central Master user")
+                return JsonResponse(
+                    {
+                        "error": (
+                            "Central User Master created the user, but it could not "
+                            "be saved to both databases."
+                        )
+                    },
+                    status=500,
+                )
+            except DatabaseError:
+                logger.exception("Database unavailable while saving Central Master user")
+                return JsonResponse(
+                    {
+                        "error": (
+                            "Central User Master created the user, but it could not "
+                            "be saved to both databases."
+                        )
+                    },
+                    status=503,
+                )
+
+        if resp.status_code == 204:
+            from django.http import HttpResponse
+            return HttpResponse(status=204)
+        return JsonResponse(response_data, safe=False, status=resp.status_code)
     if request.method in ("PUT", "PATCH"):
         # Extract pk from path: /api/user-master/<pk>/
         pk = request.resolver_match.kwargs.get("pk")

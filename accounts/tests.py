@@ -3,14 +3,33 @@ from unittest.mock import Mock, patch
 
 from django.conf import settings
 from django.contrib.auth.hashers import check_password
+from django.db import connections
 from django.test import TestCase
 import jwt
 
 from .authentication import issue_access_token
-from .models import AdminAccount
+from .models import AdminAccount, MeloneStayUser
 
 
 class AccountJwtApiTests(TestCase):
+    databases = {"default", "live_menu"}
+
+    def test_live_menu_migrations_only_create_the_melonestay_user_table(self):
+        table_names = set(connections["live_menu"].introspection.table_names())
+        melon_tables = {
+            table_name
+            for table_name in table_names
+            if table_name.upper().startswith(("MELONE", "MELONESTAY"))
+        }
+        melon_data_tables = melon_tables - {"MELONESTAY_DJANGO_MIGRATIONS"}
+        self.assertEqual(melon_data_tables, {"MELONESTAY_USER"})
+        self.assertNotIn("ST_USERS", table_names)
+        for database_alias in ("default", "live_menu"):
+            self.assertIn(
+                "MELONESTAY_USER",
+                connections[database_alias].introspection.table_names(),
+            )
+
     def make_admin(self, password="legacy-password"):
         return AdminAccount.objects.create(
             client_id="hotel-a",
@@ -176,6 +195,45 @@ class AccountJwtApiTests(TestCase):
         self.assertEqual(user_master.call_args.kwargs["params"], {"client_id": "hotel-a"})
         self.assertTrue(AdminAccount.objects.filter(central_user_id="42").exists())
 
+    def test_admin_login_upserts_user_in_both_databases_without_duplicates(self):
+        central_response = Mock(status_code=200, ok=True)
+        central_response.json.return_value = {"user": {"id": 42}}
+        user_master_response = Mock()
+        user_master_response.raise_for_status.return_value = None
+        user_master_response.json.return_value = {
+            "id": 42,
+            "client_id": "hotel-a",
+            "username": "admin-a",
+            "first_name": "Avery",
+            "last_name": "Chen",
+            "email": "avery@example.com",
+            "phone_number": "+1 555 0100",
+            "user_role": "ADMIN",
+            "melone_stay": True,
+            "status": "ACTIVE",
+            "organization": "Hotel A",
+        }
+        with (
+            patch("accounts.views.requests.post", return_value=central_response),
+            patch("accounts.views.requests.get", return_value=user_master_response),
+            patch("accounts.views._live_client_status", return_value="Active"),
+        ):
+            for _ in range(2):
+                response = self.post_json("/api/admin-login/", {
+                    "client_id": "hotel-a",
+                    "username": "admin-a",
+                    "password": "central-password",
+                })
+                self.assertEqual(response.status_code, 200)
+
+        for database_alias in ("default", "live_menu"):
+            users = MeloneStayUser.objects.using(database_alias)
+            self.assertEqual(users.filter(client_id="hotel-a", username="admin-a").count(), 1)
+            user = users.get(central_user_id="42")
+            self.assertEqual(user._meta.db_table, "MELONESTAY_USER")
+            self.assertEqual(user.email, "avery@example.com")
+            self.assertTrue(check_password("central-password", user.password))
+
     def test_admin_login_rejects_central_authentication_failure(self):
         central_response = Mock(status_code=400, ok=False)
         central_response.json.return_value = {
@@ -238,6 +296,41 @@ class AccountJwtApiTests(TestCase):
             })
         self.assertEqual(response.status_code, 503)
         self.assertEqual(AdminAccount.objects.count(), 0)
+
+    def test_signup_persists_user_to_both_databases(self):
+        project_response = Mock()
+        project_response.raise_for_status.return_value = None
+        project_response.json.return_value = {"success": False}
+        superuser_response = Mock()
+        superuser_response.raise_for_status.return_value = None
+        superuser_response.json.return_value = {"status": "active"}
+        central_response = Mock(status_code=201, ok=True)
+        central_response.json.return_value = {
+            "success": True,
+            "data": {"id": 77},
+        }
+        with (
+            patch(
+                "accounts.views.requests.get",
+                side_effect=[project_response, superuser_response],
+            ),
+            patch("accounts.views.requests.post", return_value=central_response),
+        ):
+            response = self.post_json("/api/signup/", {
+                "email": "new-hotel@example.com",
+                "organizationName": "New Hotel",
+                "username": "new-admin",
+                "password": "signup-password",
+            })
+
+        self.assertEqual(response.status_code, 201)
+        for database_alias in ("default", "live_menu"):
+            user = MeloneStayUser.objects.using(database_alias).get(
+                client_id="new-hotel@example.com",
+                username="new-admin",
+            )
+            self.assertEqual(user.central_user_id, "77")
+            self.assertTrue(check_password("signup-password", user.password))
 
     def test_superuser_only_api_rejects_admin_token(self):
         token = issue_access_token(
@@ -302,3 +395,42 @@ class AccountJwtApiTests(TestCase):
         })
         self.assertEqual(response.status_code, 200)
         self.assertTrue(check_password("new-password", AdminAccount.objects.get(username="admin-b").password))
+        for database_alias in ("default", "live_menu"):
+            user = MeloneStayUser.objects.using(database_alias).get(
+                client_id="hotel-b",
+                username="admin-b",
+            )
+            self.assertIsNone(user.central_user_id)
+            self.assertTrue(check_password("new-password", user.password))
+
+    def test_central_user_master_creation_persists_melonestay_user_to_both_databases(self):
+        token = issue_access_token(
+            subject="admin-a",
+            role="admin",
+            client_id="hotel-a",
+        )
+        self.client.defaults["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        central_response = Mock(status_code=201)
+        central_response.json.return_value = {
+            "id": 88,
+            "client_id": "hotel-a",
+            "username": "new-user",
+            "melone_stay": True,
+            "status": "ACTIVE",
+        }
+        with patch("accounts.views.requests.post", return_value=central_response):
+            response = self.post_json("/api/user-master/", {
+                "username": "new-user",
+                "email": "new-user@example.com",
+                "password": "new-user-password",
+                "melone_stay": True,
+            })
+
+        self.assertEqual(response.status_code, 201)
+        for database_alias in ("default", "live_menu"):
+            user = MeloneStayUser.objects.using(database_alias).get(
+                client_id="hotel-a",
+                username="new-user",
+            )
+            self.assertEqual(user.central_user_id, "88")
+            self.assertTrue(check_password("new-user-password", user.password))

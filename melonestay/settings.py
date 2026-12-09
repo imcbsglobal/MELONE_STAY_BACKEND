@@ -107,6 +107,20 @@ DATABASES = {
         "PORT": os.getenv("DB_PORT") or "5432",
     }
 }
+DATABASES["live_menu"] = {
+    **DATABASES["default"],
+    "ENGINE": os.getenv("LIVE_MENU_DB_ENGINE") or DATABASES["default"]["ENGINE"],
+    "NAME": os.getenv("LIVE_MENU_DB_NAME") or "LIVE_MENU",
+    "USER": os.getenv("LIVE_MENU_DB_USER") or DATABASES["default"]["USER"],
+    "PASSWORD": os.getenv(
+        "LIVE_MENU_DB_PASSWORD",
+        DATABASES["default"]["PASSWORD"],
+    ),
+    "HOST": os.getenv("LIVE_MENU_DB_HOST") or DATABASES["default"]["HOST"],
+    "PORT": os.getenv("LIVE_MENU_DB_PORT") or DATABASES["default"]["PORT"],
+}
+
+DATABASE_ROUTERS = ["accounts.db_routers.MeloneStayUserRouter"]
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
