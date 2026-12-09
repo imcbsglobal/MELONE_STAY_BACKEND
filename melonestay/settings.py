@@ -23,7 +23,10 @@ SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "django-insecure-melonestay-dev-key-
 
 DEBUG = _env_bool("DEBUG", True)
 
-ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS", ["127.0.0.1", "localhost"])
+ALLOWED_HOSTS = os.getenv(
+    "ALLOWED_HOSTS",
+    "demomelonestay.melone.in,127.0.0.1,localhost"
+).split(",")
 
 # Melone Stay stores its data in the shared main `melone` database, but every
 # model pins an uppercase `MELONESTAY_*` table via Meta.db_table (see each app's
