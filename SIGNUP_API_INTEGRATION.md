@@ -16,12 +16,13 @@ password; the submitted password is never stored in plain text. Registration via
 Melone Stay also requires the User Master API to confirm success before a local
 signup account is created.
 
-The backend uses the local PostgreSQL database `MELONESTA` on
-`localhost:5432` by default. Copy `.env.example` to `.env` and set the
-PostgreSQL password there (never commit `.env`). Set `DB_NAME`, `DB_USER`,
-`DB_HOST`, or `DB_PORT` in that file if your pgAdmin connection uses different
-values. Run `python manage.py migrate` to create the tables in the selected
-database's `public` schema.
+The backend uses the PostgreSQL database `melone` on `127.0.0.1:5432` by
+default. Copy `.env.example` to `.env` and set the PostgreSQL password there
+(never commit `.env`). Set `DB_NAME`, `DB_USER`, `DB_HOST`, or `DB_PORT` if your
+connection uses different values. The `live_menu` connection reuses this
+database unless `LIVE_MENU_DB_*` variables configure a separate database.
+Run `python manage.py migrate` to create the tables in the selected database's
+`public` schema.
 
 ## Signup Endpoint
 **URL:** `/api/signup/`  

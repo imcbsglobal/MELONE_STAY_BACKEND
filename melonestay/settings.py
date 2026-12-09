@@ -110,7 +110,7 @@ DATABASES = {
 DATABASES["live_menu"] = {
     **DATABASES["default"],
     "ENGINE": os.getenv("LIVE_MENU_DB_ENGINE") or DATABASES["default"]["ENGINE"],
-    "NAME": os.getenv("LIVE_MENU_DB_NAME") or "LIVE_MENU",
+    "NAME": os.getenv("LIVE_MENU_DB_NAME") or DATABASES["default"]["NAME"],
     "USER": os.getenv("LIVE_MENU_DB_USER") or DATABASES["default"]["USER"],
     "PASSWORD": os.getenv(
         "LIVE_MENU_DB_PASSWORD",

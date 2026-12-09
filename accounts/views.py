@@ -6,7 +6,7 @@ from django.http import JsonResponse
 from django.views.decorators.http import require_POST, require_GET
 from django.conf import settings
 from django.contrib.auth.hashers import make_password
-from django.db import DatabaseError, IntegrityError, transaction
+from django.db import DatabaseError, IntegrityError, connections, transaction
 import requests
 import urllib3
 
@@ -231,8 +231,25 @@ def _upsert_melonestay_user(user_data, central_user_id, password, database_alias
 
 
 def _persist_melonestay_user_to_both_databases(user_data, central_user_id, password):
+    default_database = connections["default"].settings_dict
+    live_menu_database = connections["live_menu"].settings_dict
+    same_database = all(
+        default_database.get(key) == live_menu_database.get(key)
+        for key in ("ENGINE", "NAME", "HOST", "PORT", "OPTIONS")
+    )
+    if (
+        same_database
+        and not (
+            default_database["ENGINE"] == "django.db.backends.sqlite3"
+            and default_database["NAME"] == ":memory:"
+        )
+    ):
+        database_aliases = ("default",)
+    else:
+        database_aliases = ("default", "live_menu")
+
     with transaction.atomic(using="default"):
-        for database_alias in ("default", "live_menu"):
+        for database_alias in database_aliases:
             _upsert_melonestay_user(
                 user_data,
                 central_user_id,

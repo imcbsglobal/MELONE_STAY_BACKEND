@@ -9,6 +9,7 @@ import jwt
 
 from .authentication import issue_access_token
 from .models import AdminAccount, MeloneStayUser
+from .views import _persist_melonestay_user_to_both_databases
 
 
 class AccountJwtApiTests(TestCase):
@@ -29,6 +30,33 @@ class AccountJwtApiTests(TestCase):
                 "MELONESTAY_USER",
                 connections[database_alias].introspection.table_names(),
             )
+
+    def test_user_sync_writes_once_when_database_aliases_share_storage(self):
+        database_config = {
+            "ENGINE": "django.db.backends.postgresql",
+            "NAME": "melone",
+            "HOST": "127.0.0.1",
+            "PORT": "5432",
+            "OPTIONS": {},
+        }
+        with (
+            patch("accounts.views.connections") as database_connections,
+            patch("accounts.views.transaction.atomic"),
+            patch("accounts.views._upsert_melonestay_user") as upsert_user,
+        ):
+            database_connections.__getitem__.return_value.settings_dict = database_config
+            _persist_melonestay_user_to_both_databases(
+                {"username": "admin-a"},
+                "user-42",
+                "password",
+            )
+
+        upsert_user.assert_called_once_with(
+            {"username": "admin-a"},
+            "user-42",
+            "password",
+            "default",
+        )
 
     def make_admin(self, password="legacy-password"):
         return AdminAccount.objects.create(
