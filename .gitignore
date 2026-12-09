@@ -16,3 +16,21 @@ __pycache__/
 melonestay_local.sqlite3
 melonestay_local.sqlite3-shm
 melonestay_local.sqlite3-wal
+  
+
+# Python virtual environment
+venv/
+venv_backup/
+.env
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Logs
+*.log
+
+# IDE
+.vscode/
+.idea/
