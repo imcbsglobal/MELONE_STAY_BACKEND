@@ -1,5 +1,7 @@
 import json
 import logging
+from urllib.parse import quote
+
 from django.http import JsonResponse
 from django.views.decorators.http import require_POST, require_GET
 from django.conf import settings
@@ -53,13 +55,20 @@ def _central_login_user_id(login_data):
         candidate = candidates.pop(0)
         if not isinstance(candidate, dict):
             continue
-        for key in ("id", "user_id", "user_master_id", "pk"):
+        for key in (
+            "id",
+            "user_id",
+            "userId",
+            "user_master_id",
+            "userMasterId",
+            "pk",
+        ):
             user_id = candidate.get(key)
             if isinstance(user_id, int) and not isinstance(user_id, bool):
                 return str(user_id)
-            if isinstance(user_id, str) and user_id.isdigit():
-                return user_id
-        for key in ("data", "user", "profile", "result"):
+            if isinstance(user_id, str) and user_id.strip():
+                return user_id.strip()
+        for key in ("data", "user", "profile", "result", "user_master", "userMaster"):
             nested = candidate.get(key)
             if isinstance(nested, dict):
                 candidates.append(nested)
@@ -419,17 +428,23 @@ def admin_login(request):
         )
 
     central_user_id = _central_login_user_id(central_data)
-    if not central_user_id:
-        logger.error("Central user login response did not include a User Master ID")
-        return JsonResponse(
-            {"error": "Central login service returned incomplete user information."},
-            status=502,
+    if central_user_id:
+        user_master_url = (
+            f"{settings.USER_MASTER_API_URL.rstrip('/')}/"
+            f"{quote(central_user_id, safe='')}/"
         )
+        user_master_params = None
+    else:
+        logger.info(
+            "Central user login response omitted User Master ID; resolving by client_id and username"
+        )
+        user_master_url = settings.USER_MASTER_API_URL
+        user_master_params = {"client_id": client_id}
 
-    user_master_url = f"{settings.USER_MASTER_API_URL.rstrip('/')}/{central_user_id}/"
     try:
         user_master_response = requests.get(
             user_master_url,
+            params=user_master_params,
             headers={"Accept": "application/json"},
             timeout=settings.USER_MASTER_API_TIMEOUT,
         )
@@ -448,6 +463,26 @@ def admin_login(request):
             status=502,
         )
 
+    if isinstance(user_master_data, list):
+        matching_users = [
+            user
+            for user in user_master_data
+            if (
+                isinstance(user, dict)
+                and str(user.get("client_id", "")).strip() == client_id
+                and str(user.get("username", "")).strip() == username
+            )
+        ]
+        if len(matching_users) != 1:
+            logger.error(
+                "Could not uniquely resolve Central User Master record for authenticated user"
+            )
+            return JsonResponse(
+                {"error": "Could not verify the account with Central User Master."},
+                status=502,
+            )
+        user_master_data = matching_users[0]
+
     if isinstance(user_master_data, dict):
         for key in ("data", "user", "result"):
             if isinstance(user_master_data.get(key), dict):
@@ -460,8 +495,16 @@ def admin_login(request):
             status=502,
         )
 
-    master_user_id = user_master_data.get("id")
-    if master_user_id is not None and str(master_user_id) != central_user_id:
+    master_user_id = _central_login_user_id(user_master_data)
+    if not central_user_id:
+        central_user_id = master_user_id
+    if not central_user_id:
+        logger.error("Central User Master record did not include a User Master ID")
+        return JsonResponse(
+            {"error": "Central User Master returned incomplete user information."},
+            status=502,
+        )
+    if master_user_id is not None and master_user_id != central_user_id:
         return JsonResponse({"error": "Invalid credentials"}, status=401)
 
     if (
